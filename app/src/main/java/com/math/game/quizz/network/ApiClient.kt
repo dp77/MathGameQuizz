@@ -28,6 +28,9 @@ class ApiClient(
     private val jsonType = "application/json".toMediaType()
 
     suspend fun guest(username: String?): AuthResponse = post("/auth/guest", GuestRequest(username), auth = false)
+    /** Signs in with a Google ID token; with [link] the current guest profile is linked to Google instead. */
+    suspend fun google(idToken: String, link: Boolean): AuthResponse = post("/auth/google", GoogleRequest(idToken), auth = link)
+    suspend fun logout(): Unit = sendUnit("POST", "/auth/logout")
     suspend fun me(): UserDto = get("/me")
     suspend fun rename(username: String): UserDto = send("PATCH", "/me", UsernameRequest(username))
     suspend fun submitScore(req: ScoreRequest): ScoreResponse = post("/scores", req)

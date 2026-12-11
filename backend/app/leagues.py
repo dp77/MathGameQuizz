@@ -3,11 +3,11 @@ When a week ends, the top of each group moves up a tier and the bottom moves dow
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
+from typing import Any
 
-from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from pymongo.errors import DuplicateKeyError
 
-from .db import ClosedWeek, LeagueMembership, User
+from .db import get_db, new_id
 
 TIERS = ["Bronze", "Silver", "Gold", "Platinum", "Diamond"]
 GROUP_SIZE = 30
@@ -31,65 +31,71 @@ def week_end(now: datetime | None = None) -> datetime:
     return monday + timedelta(days=7)
 
 
-def previous_week(now: datetime | None = None) -> str:
-    now = now or datetime.now(timezone.utc)
-    return week_of((now - timedelta(days=7)).date())
-
-
 def tier_name(index: int) -> str:
     return TIERS[max(0, min(len(TIERS) - 1, index))]
 
 
-def add_xp(db: Session, user: User, xp: int, week: str | None = None) -> None:
+async def add_xp(user: dict[str, Any], xp: int, week: str | None = None) -> None:
     if xp <= 0:
         return
+    db = get_db()
     week = week or current_week()
-    close_week_if_needed(db, week)
-    m = db.scalar(select(LeagueMembership).where(LeagueMembership.user_id == user.id, LeagueMembership.week == week))
-    if m is None:
-        m = LeagueMembership(user_id=user.id, week=week, tier_index=user.tier_index,
-                             group_id=_open_group(db, week, user.tier_index), xp=0)
-        db.add(m)
-    m.xp += xp
+    await close_week_if_needed(week)
+    key = {"user_id": user["_id"], "week": week}
+    if await db.league_memberships.find_one(key) is None:
+        tier = user.get("tier_index", 0)
+        try:
+            await db.league_memberships.insert_one(
+                {"_id": new_id(), **key, "tier_index": tier, "group_id": await _open_group(week, tier), "xp": 0}
+            )
+        except DuplicateKeyError:
+            pass  # another request created it first
+    await db.league_memberships.update_one(key, {"$inc": {"xp": xp}})
 
 
-def _open_group(db: Session, week: str, tier: int) -> str:
-    rows = db.execute(
-        select(LeagueMembership.group_id, func.count())
-        .where(LeagueMembership.week == week, LeagueMembership.tier_index == tier)
-        .group_by(LeagueMembership.group_id)
-    ).all()
-    for group_id, count in sorted(rows):
-        if count < GROUP_SIZE:
-            return group_id
-    return f"{week}-{tier}-{len(rows) + 1}"
+async def _open_group(week: str, tier: int) -> str:
+    cursor = await get_db().league_memberships.aggregate([
+        {"$match": {"week": week, "tier_index": tier}},
+        {"$group": {"_id": "$group_id", "count": {"$sum": 1}}},
+        {"$sort": {"_id": 1}},
+    ])
+    groups = await cursor.to_list()
+    for g in groups:
+        if g["count"] < GROUP_SIZE:
+            return g["_id"]
+    return f"{week}-{tier}-{len(groups) + 1}"
 
 
-def close_week_if_needed(db: Session, current: str) -> None:
+async def close_week_if_needed(current: str) -> None:
     """Applies promotions and demotions for every earlier week that hasn't been closed yet."""
-    open_weeks = db.scalars(
-        select(LeagueMembership.week).where(LeagueMembership.week < current).distinct()
-    ).all()
-    closed = set(db.scalars(select(ClosedWeek.week)).all())
-    for week in sorted(w for w in open_weeks if w not in closed):
-        _close_week(db, week)
+    db = get_db()
+    weeks = await db.league_memberships.distinct("week", {"week": {"$lt": current}})
+    if not weeks:
+        return
+    closed = set(await db.closed_weeks.distinct("_id"))
+    for week in sorted(w for w in weeks if w not in closed):
+        try:
+            await db.closed_weeks.insert_one({"_id": week})  # claim it so only one request applies it
+        except DuplicateKeyError:
+            continue
+        await _close_week(week)
 
 
-def _close_week(db: Session, week: str) -> None:
-    members = db.scalars(select(LeagueMembership).where(LeagueMembership.week == week)).all()
-    groups: dict[str, list[LeagueMembership]] = {}
+async def _close_week(week: str) -> None:
+    db = get_db()
+    members = await db.league_memberships.find({"week": week}).to_list()
+    groups: dict[str, list[dict[str, Any]]] = {}
     for m in members:
-        groups.setdefault(m.group_id, []).append(m)
+        groups.setdefault(m["group_id"], []).append(m)
     for group in groups.values():
         if len(group) < MIN_GROUP_FOR_MOVES:
             continue
-        ranked = sorted(group, key=lambda m: -m.xp)
+        ranked = sorted(group, key=lambda m: -m["xp"])
         for m in ranked[:PROMOTE]:
-            user = db.get(User, m.user_id)
-            if user and user.tier_index == m.tier_index:
-                user.tier_index = min(len(TIERS) - 1, m.tier_index + 1)
+            if m["tier_index"] < len(TIERS) - 1:
+                await db.users.update_one({"_id": m["user_id"], "tier_index": m["tier_index"]},
+                                          {"$set": {"tier_index": m["tier_index"] + 1}})
         for m in ranked[-DEMOTE:]:
-            user = db.get(User, m.user_id)
-            if user and user.tier_index == m.tier_index:
-                user.tier_index = max(0, m.tier_index - 1)
-    db.add(ClosedWeek(week=week))
+            if m["tier_index"] > 0:
+                await db.users.update_one({"_id": m["user_id"], "tier_index": m["tier_index"]},
+                                          {"$set": {"tier_index": m["tier_index"] - 1}})

@@ -9,7 +9,11 @@ data class UserDto(
     val username: String,
     val rating: Int = 1000,
     val tier: String = "Bronze",
+    @SerialName("google_linked") val googleLinked: Boolean = false,
 )
+
+@Serializable
+data class GoogleRequest(@SerialName("id_token") val idToken: String)
 
 @Serializable
 data class GuestRequest(val username: String? = null)

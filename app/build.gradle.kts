@@ -24,6 +24,12 @@ android {
         //   mgq.apiBaseUrl=https://your-server.example.com
         val apiBaseUrl = (project.findProperty("mgq.apiBaseUrl") as String?) ?: "http://10.0.2.2:8000"
         buildConfigField("String", "API_BASE_URL", "\"$apiBaseUrl\"")
+
+        // Google sign-in: the *Web application* OAuth client ID from Google Cloud Console.
+        // The backend must list the same ID in MGQ_GOOGLE_CLIENT_IDS. Leave empty to hide the Google button.
+        //   mgq.googleWebClientId=1234567890-abc.apps.googleusercontent.com
+        val googleWebClientId = (project.findProperty("mgq.googleWebClientId") as String?) ?: ""
+        buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"$googleWebClientId\"")
     }
 
     buildTypes {
@@ -63,6 +69,9 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.okhttp)
+    implementation(libs.androidx.credentials)
+    implementation(libs.androidx.credentials.play.services.auth)
+    implementation(libs.googleid)
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
     androidTestImplementation(platform(libs.androidx.compose.bom))

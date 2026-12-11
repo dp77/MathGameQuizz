@@ -10,10 +10,15 @@ class UserOut(BaseModel):
     username: str
     rating: int
     tier: str
+    google_linked: bool = False
 
 
 class GuestIn(BaseModel):
     username: str | None = Field(default=None, pattern=USERNAME_PATTERN)
+
+
+class GoogleIn(BaseModel):
+    id_token: str = Field(min_length=20)
 
 
 class AuthOut(BaseModel):

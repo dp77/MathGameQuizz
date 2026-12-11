@@ -28,11 +28,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
+import android.content.Context
+import com.math.game.quizz.auth.GoogleSignIn
 import com.math.game.quizz.data.Account
 import com.math.game.quizz.data.AppContainer
 import com.math.game.quizz.network.MatchDto
@@ -82,7 +85,22 @@ class ProfileViewModel(private val c: AppContainer) : ViewModel() {
         refresh()
     }
 
+    /** Signs in with Google, or with [link] attaches Google to the current guest profile. */
+    fun google(activityContext: Context, link: Boolean) = act {
+        when (val result = GoogleSignIn.requestIdToken(activityContext)) {
+            is GoogleSignIn.Result.Success -> {
+                val r = c.api.google(result.idToken, link)
+                c.settings.saveAccount(Account(r.user.id, r.user.username, r.token))
+                refresh()
+            }
+            GoogleSignIn.Result.Cancelled -> Unit
+            is GoogleSignIn.Result.Failed -> { message.value = result.message }
+        }
+        Unit
+    }
+
     fun signOut() = viewModelScope.launch {
+        runCatching { c.api.logout() } // best effort: forget this phone's token on the server
         c.settings.saveAccount(null)
         _data.value = Remote.NeedProfile
     }
@@ -104,17 +122,23 @@ fun ProfileScreen(onBack: () -> Unit) {
     val message by vm.message.collectAsStateWithLifecycle()
     var renaming by remember { mutableStateOf(false) }
     var confirmSignOut by remember { mutableStateOf(false) }
+    val context = LocalContext.current
 
     ScreenScaffold("Profile", onBack) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
             when (val d = data) {
                 Remote.Loading -> CircularProgressIndicator(Modifier.align(Alignment.Center))
-                Remote.NeedProfile -> CreateProfile(busy, message, vm.serverAddress, vm::create)
+                Remote.NeedProfile -> CreateProfile(
+                    busy, message, vm.serverAddress, vm::create,
+                    onGoogle = { vm.google(context, link = false) },
+                )
                 is Remote.Error -> CenteredMessage(d.message, action = "Try again" to vm::refresh)
                 is Remote.Ready -> ProfileContent(
                     d.value, message,
                     onRename = { renaming = true },
                     onSignOut = { confirmSignOut = true },
+                    onLinkGoogle = { vm.google(context, link = true) },
+                    busy = busy,
                 )
             }
         }
@@ -132,7 +156,13 @@ fun ProfileScreen(onBack: () -> Unit) {
         AlertDialog(
             onDismissRequest = { confirmSignOut = false },
             title = { Text("Sign out?") },
-            text = { Text("Your profile is a guest profile tied to this phone. If you sign out, you can't get back into it, and your rating, friends and league place stay with the old profile.") },
+            text = {
+                val linked = (data as? Remote.Ready)?.value?.user?.googleLinked == true
+                Text(
+                    if (linked) "You can get back in any time with Continue with Google."
+                    else "This is a guest profile tied to this phone. If you sign out without linking Google first, you can't get back into it.",
+                )
+            },
             confirmButton = { TextButton(onClick = { vm.signOut(); confirmSignOut = false }) { Text("Sign out") } },
             dismissButton = { TextButton(onClick = { confirmSignOut = false }) { Text("Cancel") } },
         )
@@ -140,7 +170,7 @@ fun ProfileScreen(onBack: () -> Unit) {
 }
 
 @Composable
-private fun CreateProfile(busy: Boolean, message: String?, server: String, onCreate: (String) -> Unit) {
+private fun CreateProfile(busy: Boolean, message: String?, server: String, onCreate: (String) -> Unit, onGoogle: () -> Unit) {
     var name by remember { mutableStateOf("") }
     Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center) {
         Text("Play online", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
@@ -159,7 +189,18 @@ private fun CreateProfile(busy: Boolean, message: String?, server: String, onCre
         if (message != null) Text(message, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp))
         Spacer(Modifier.height(16.dp))
         Button(onClick = { onCreate(name) }, enabled = !busy, modifier = Modifier.fillMaxWidth().height(52.dp)) {
-            Text(if (busy) "Creating…" else "Create profile")
+            Text(if (busy) "Please wait…" else "Play as guest")
+        }
+        if (GoogleSignIn.isConfigured) {
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(onClick = onGoogle, enabled = !busy, modifier = Modifier.fillMaxWidth().height(52.dp)) {
+                Text("Continue with Google")
+            }
+            Text(
+                "Use Google to keep your profile when you change phones.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp),
+            )
         }
         Spacer(Modifier.height(16.dp))
         Text("Server: $server", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -167,7 +208,14 @@ private fun CreateProfile(busy: Boolean, message: String?, server: String, onCre
 }
 
 @Composable
-private fun ProfileContent(d: ProfileData, message: String?, onRename: () -> Unit, onSignOut: () -> Unit) {
+private fun ProfileContent(
+    d: ProfileData,
+    message: String?,
+    onRename: () -> Unit,
+    onSignOut: () -> Unit,
+    onLinkGoogle: () -> Unit,
+    busy: Boolean,
+) {
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
             Text(d.user.username, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
@@ -183,6 +231,16 @@ private fun ProfileContent(d: ProfileData, message: String?, onRename: () -> Uni
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedButton(onClick = onRename, modifier = Modifier.weight(1f)) { Text("Change name") }
                 OutlinedButton(onClick = onSignOut, modifier = Modifier.weight(1f)) { Text("Sign out") }
+            }
+            if (d.user.googleLinked) {
+                Text("Linked to Google", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 8.dp))
+            } else if (GoogleSignIn.isConfigured) {
+                Button(onClick = onLinkGoogle, enabled = !busy, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                    Text("Link Google account")
+                }
+                Text("Linking keeps your rating, friends and league place if you change phones.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             SectionTitle("Recent duels", Modifier.padding(top = 16.dp))
             if (d.matches.isEmpty()) EmptyNote("No online duels yet.")

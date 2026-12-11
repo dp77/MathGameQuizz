@@ -14,14 +14,11 @@ import time
 from dataclasses import dataclass, field
 
 from fastapi import WebSocket
-from starlette.concurrency import run_in_threadpool
-
 from . import game
 from .config import settings
-from .db import Challenge, Match, SessionLocal, User, utcnow
-from .leagues import add_xp
+from .db import get_db, new_id, utcnow
+from .leagues import add_xp, tier_name
 from .schemas import UserOut
-from .leagues import tier_name
 
 
 @dataclass
@@ -128,7 +125,7 @@ class DuelMatch:
         if self.ranked:
             new_a = game.elo_update(a.rating, b.rating, score_a)
             new_b = game.elo_update(b.rating, a.rating, 1.0 - score_a)
-        await run_in_threadpool(self._save, score_a, new_a, new_b, forfeit_by)
+        await self._save(score_a, new_a, new_b, forfeit_by)
         for p, s, before, after in ((a, score_a, a.rating, new_a), (b, 1.0 - score_a, b.rating, new_b)):
             outcome = "win" if s == 1.0 else "loss" if s == 0.0 else "draw"
             await p.send({"type": "finished", "you": p.score, "opponent": self.other(p).score, "outcome": outcome,
@@ -136,23 +133,24 @@ class DuelMatch:
             p.rating = after
             p.done.set()
 
-    def _save(self, score_a: float, new_a: int, new_b: int, forfeit_by: Player | None) -> None:
+    async def _save(self, score_a: float, new_a: int, new_b: int, forfeit_by: Player | None) -> None:
         a, b = self.players
-        with SessionLocal() as db:
-            ua, ub = db.get(User, a.user_id), db.get(User, b.user_id)
-            if ua is None or ub is None:
-                return
-            if self.ranked:
-                ua.rating, ub.rating = new_a, new_b
-            db.add(Match(player1_id=a.user_id, player2_id=b.user_id, score1=a.score, score2=b.score,
-                         change1=new_a - a.rating, change2=new_b - b.rating, ranked=self.ranked,
-                         forfeit_by=forfeit_by.user_id if forfeit_by else None, ended_at=utcnow()))
-            for user, s in ((ua, score_a), (ub, 1.0 - score_a)):
-                add_xp(db, user, 30 if s == 1.0 else 20 if s == 0.5 else 10)
-            db.commit()
+        db = get_db()
+        if self.ranked:
+            await db.users.update_one({"_id": a.user_id}, {"$set": {"rating": new_a}})
+            await db.users.update_one({"_id": b.user_id}, {"$set": {"rating": new_b}})
+        await db.matches.insert_one({
+            "_id": new_id(), "players": [a.user_id, b.user_id], "scores": [a.score, b.score],
+            "changes": [new_a - a.rating, new_b - b.rating], "ranked": self.ranked,
+            "forfeit_by": forfeit_by.user_id if forfeit_by else None, "ended_at": utcnow(),
+        })
+        for p, s in ((a, score_a), (b, 1.0 - score_a)):
+            user = await db.users.find_one({"_id": p.user_id})
+            if user is not None:
+                await add_xp(user, 30 if s == 1.0 else 20 if s == 0.5 else 10)
 
 
-def _new_code() -> str:
+def new_code() -> str:
     alphabet = string.ascii_uppercase.replace("O", "").replace("I", "") + "23456789"
     return "".join(secrets.choice(alphabet) for _ in range(6))
 
@@ -201,9 +199,9 @@ class DuelHub:
         """Creates a room (code None) or joins one. Returns False if the code is unknown."""
         async with self._lock:
             if code is None:
-                code = _new_code()
+                code = new_code()
                 while code in self.rooms:
-                    code = _new_code()
+                    code = new_code()
                 self.rooms[code] = p
                 host = None
             elif code in self.rooms:
@@ -211,7 +209,7 @@ class DuelHub:
                 if host.user_id == p.user_id:
                     return False
                 del self.rooms[code]
-            elif await run_in_threadpool(_challenge_allows, code, p.user_id):
+            elif await _challenge_allows(code, p.user_id):
                 self.rooms[code] = p  # first player of a friend challenge waits here
                 host = None
             else:
@@ -221,7 +219,7 @@ class DuelHub:
             await p.send({"type": "waiting"})
         else:
             await DuelMatch(host, p, ranked=False).start()
-            await run_in_threadpool(_close_challenge, code)
+            await _close_challenge(code)
         return True
 
     async def leave(self, p: Player) -> None:
@@ -240,25 +238,17 @@ class DuelHub:
                 await self.try_match()
 
 
-def _challenge_allows(code: str, user_id: str) -> bool:
+async def _challenge_allows(code: str, user_id: str) -> bool:
     from datetime import timedelta
-    from sqlalchemy import select
 
-    with SessionLocal() as db:
-        c = db.scalar(select(Challenge).where(Challenge.code == code, Challenge.active.is_(True)))
-        if c is None or user_id not in (c.from_id, c.to_id):
-            return False
-        return utcnow() - c.created_at <= timedelta(minutes=settings.challenge_ttl_minutes)
+    c = await get_db().challenges.find_one({"code": code, "active": True})
+    if c is None or user_id not in (c["from_id"], c["to_id"]):
+        return False
+    return utcnow() - c["created_at"] <= timedelta(minutes=settings.challenge_ttl_minutes)
 
 
-def _close_challenge(code: str) -> None:
-    from sqlalchemy import select
-
-    with SessionLocal() as db:
-        c = db.scalar(select(Challenge).where(Challenge.code == code))
-        if c is not None:
-            c.active = False
-            db.commit()
+async def _close_challenge(code: str) -> None:
+    await get_db().challenges.update_one({"code": code}, {"$set": {"active": False}})
 
 
 hub = DuelHub()
