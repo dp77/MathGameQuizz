@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">MathGameQuizz</string>
+    <string name="widget_name">Streak</string>
+    <string name="widget_description">Your daily workout streak.</string>
 </resources>
