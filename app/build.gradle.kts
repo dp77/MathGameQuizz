@@ -19,10 +19,11 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        // Backend base URL. 10.0.2.2 is the host machine from the Android emulator.
-        // Override for a real device or a deployed server in gradle.properties:
+        // Backend base URL. Defaults to the test server (plain http, allowed temporarily in
+        // network_security_config.xml). Override in gradle.properties, for example:
+        //   mgq.apiBaseUrl=http://10.0.2.2:8000          (a server on your computer, from the emulator)
         //   mgq.apiBaseUrl=https://your-server.example.com
-        val apiBaseUrl = (project.findProperty("mgq.apiBaseUrl") as String?) ?: "http://10.0.2.2:8000"
+        val apiBaseUrl = (project.findProperty("mgq.apiBaseUrl") as String?) ?: "http://94.136.185.237:8228"
         buildConfigField("String", "API_BASE_URL", "\"$apiBaseUrl\"")
 
         // Google sign-in: the *Web application* OAuth client ID from Google Cloud Console.

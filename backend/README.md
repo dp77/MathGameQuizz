@@ -26,16 +26,17 @@ uvicorn app.main:app --host 0.0.0.0 --port 8000
 
 Indexes are created when the server starts.
 
-The Android emulator reaches your computer at `http://10.0.2.2:8000`, which is the app's
-default server address. For a phone on the same Wi-Fi, or a real server, build the app with
-another address:
+The app's default server address is the test server, `http://94.136.185.237:8228`. To use a
+server on your computer from the Android emulator (`http://10.0.2.2:8000`), a phone on the same
+Wi-Fi, or another server, build the app with another address:
 
 ```bash
-./gradlew assembleDebug -Pmgq.apiBaseUrl=https://your-server.example.com
+./gradlew assembleDebug -Pmgq.apiBaseUrl=http://10.0.2.2:8000
 ```
 
-Plain `http` is allowed only for `10.0.2.2` and `localhost` (see
-`app/src/main/res/xml/network_security_config.xml`), so a real server needs `https`.
+Plain `http` is allowed only for `10.0.2.2`, `localhost` and, temporarily, the test server
+`94.136.185.237` (see `app/src/main/res/xml/network_security_config.xml`). Remove the test
+server from that file once it has `https`; any other real server needs `https`.
 
 Interactive API docs are at `http://localhost:8000/docs` while the server runs.
 
